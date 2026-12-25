@@ -119,6 +119,39 @@ backup_path() {
   info "backed up: $bp_rel"
 }
 
+# The old installer copied every repository file into ~/.config/mpv. Remove
+# those repository-only leftovers on upgrade, but only when their marker
+# matches so unrelated user files are never touched.
+remove_legacy_file() {
+  rlf_rel="$1"
+  rlf_marker="$2"
+  rlf_path="$MPV_CONFIG/$rlf_rel"
+  [ -f "$rlf_path" ] || return 0
+  [ -L "$rlf_path" ] && return 0
+  grep -Fq -- "$rlf_marker" "$rlf_path" 2>/dev/null || return 0
+  rm -f -- "$rlf_path"
+  legacy_removed=$((legacy_removed + 1))
+  info "removed legacy: $rlf_rel"
+}
+
+cleanup_legacy_files() {
+  legacy_removed=0
+  remove_legacy_file "fonts.conf" "WINDOWSFONTDIR"
+  remove_legacy_file "uosc.txt" "timeline_style="
+  remove_legacy_file "install.sh" "MPV_CONF_ZIP_URL"
+  remove_legacy_file "README.md" "# mpv-config"
+  remove_legacy_file "instruction.txt" "copy all of the folder to .config/mpv"
+  remove_legacy_file "mpv(backup file. rename this to .conf in case of recovery).txt" "# === General and Video ==="
+
+  if [ -d "$MPV_CONFIG/uosc" ] && [ ! -L "$MPV_CONFIG/uosc" ] && \
+     [ -f "$MPV_CONFIG/uosc/scripts/uosc/main.lua" ] && \
+     [ -f "$MPV_CONFIG/uosc/fonts/uosc_icons.otf" ]; then
+    rm -rf -- "$MPV_CONFIG/uosc"
+    legacy_removed=$((legacy_removed + 1))
+    info "removed legacy: uosc/"
+  fi
+}
+
 revert_backup() {
   backup_dir="$1"
   [ -d "$backup_dir" ] || die "Backup directory not found: $backup_dir"
@@ -371,6 +404,9 @@ install_mpv_conf() {
   fi
   [ -d "$MPV_CONFIG" ] || mkdir -p "$MPV_CONFIG"
 
+  # Clean up files copied by the pre-runtime-payload installer.
+  cleanup_legacy_files
+
   # Fix conflicting directories first so paths inside them can be written.
   payload_dirs > "$TMP/dirs"
   while IFS= read -r src; do
@@ -427,6 +463,9 @@ install_mpv_conf() {
   say ""
   say "  mpv config installed successfully!"
   info "Done: $copied copied, $backed_up backed up, $unchanged already current"
+  if [ "$legacy_removed" -gt 0 ]; then
+    info "Legacy files removed: $legacy_removed"
+  fi
   if [ -n "$BACKUP_DIR" ]; then
     info "Backup: $BACKUP_DIR"
   else

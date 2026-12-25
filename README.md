@@ -30,6 +30,8 @@ curl -fsSL https://raw.githubusercontent.com/tm0090/mpv-conf/main/install.sh | s
 
 This copies the runtime mpv config files into `~/.config/mpv/`. Existing files that differ are backed up to `~/mpv-backup-YYYYMMDD-HHMMSS/` and replaced automatically. Unrelated files in `~/.config/mpv/` and files that are already identical are left untouched.
 
+Upgrading from the older installer automatically removes the repository-only files it copied (`README.md`, `install.sh`, `fonts.conf`, `uosc.txt`, `instruction.txt`, the old mpv backup text file, and the duplicate `uosc/` folder).
+
 ### Requirements
 
 - Linux or macOS
