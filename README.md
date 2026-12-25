@@ -12,8 +12,7 @@ Paste this in your terminal:
 curl -fsSL https://raw.githubusercontent.com/tm0090/mpv-conf/main/install.sh | sh
 ```
 
-This will copy the config files into `~/.config/mpv/`.  
-If an existing config is found, you will be prompted to install into a subfolder instead so you can inspect and move files manually.
+This copies the config files into `~/.config/mpv/`. Existing files that differ are backed up to `~/mpv-backup-YYYYMMDD-HHMMSS/` and replaced automatically. Unrelated files in `~/.config/mpv/` and files that are already identical are left untouched.
 
 ### Requirements
 
@@ -47,4 +46,4 @@ If an existing config is found, you will be prompted to install into a subfolder
 
 ## Update
 
-Run the install command again to copy any new files added to the repo — existing files won't be touched.
+Run the install command again to copy new files and update changed ones. Any existing file that differs from the repo is backed up to `~/mpv-backup-YYYYMMDD-HHMMSS/` before being replaced; unchanged and unrelated files are left untouched.
