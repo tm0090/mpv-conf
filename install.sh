@@ -1,53 +1,261 @@
 #!/bin/sh
-# One-shot mpv-conf installer for Linux/macOS:
-# Downloads the config, backs up conflicting existing files to a timestamped
-# directory, then replaces them in place. Unrelated files are left untouched.
+# One-shot mpv-conf installer/reverter for Linux/macOS:
+#   install: backs up conflicting existing files to a timestamped backup
+#            directory, then replaces them in place. Unrelated files are left
+#            untouched.
+#   --revert: restores files from the latest backup directory (or a given one)
+#             and removes files added by that install. Does not uninstall mpv
+#             or any packages.
 set -eu
 
 MPV_CONFIG="${MPV_CONFIG:-$HOME/.config/mpv}"
 ZIP_URL="${MPV_CONF_ZIP_URL:-https://github.com/tm0090/mpv-conf/archive/refs/heads/main.zip}"
+MODE="install"
+REVERT_DIR=""
 
 say() { printf '%s\n' "$*"; }
 info() { printf '  %s\n' "$*"; }
+warn() { printf 'WARNING: %s\n' "$*" >&2; }
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+  cat <<'EOF'
+Usage: install.sh [--revert [BACKUP_DIR]]
+
+With no options, downloads mpv-conf and installs it into ~/.config/mpv.
+Existing files that differ are backed up to ~/mpv-backup-YYYYMMDD-HHMMSS/
+and replaced. Unrelated and identical files are left alone.
+
+  --revert [BACKUP_DIR]   Restore from BACKUP_DIR (default: latest backup),
+                          removing files added by that install
+  -h, --help              Show this help
+EOF
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --revert|revert)
+      MODE="revert"
+      shift
+      if [ $# -gt 0 ]; then
+        case "$1" in
+          -*) die "Unknown option: $1" ;;
+          *) REVERT_DIR="$1"; shift ;;
+        esac
+      fi
+      ;;
+    --revert=*)
+      MODE="revert"
+      REVERT_DIR="${1#*=}"
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      printf 'ERROR: unknown option: %s\n\n' "$1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
 
 if [ -z "${HOME:-}" ] || [ "$HOME" = "/" ]; then
   die "HOME is not set to a normal user directory."
 fi
 
-for cmd in curl unzip; do
-  command -v "$cmd" >/dev/null 2>&1 || die "'$cmd' is required but not installed."
-done
-
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/mpv-conf.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT HUP INT TERM
 
-# Back up a conflicting path into a single timestamped directory, preserving
-# its path relative to $HOME (for example .config/mpv/mpv.conf).
-BACKUP_DIR=""
-backup_path() {
-  path="$1"
-  rel="${path#"$HOME"/}"
-  [ "$rel" != "$path" ] || rel="$(basename "$path")"
+validate_rel() {
+  case "$1" in
+    ""|/*|.|..|../*|*/..|*/../*) return 1 ;;
+  esac
+  return 0
+}
 
-  if [ -z "$BACKUP_DIR" ]; then
-    stamp="$(date +%Y%m%d-%H%M%S)"
-    BACKUP_DIR="$HOME/mpv-backup-$stamp"
-    n=1
-    while [ -e "$BACKUP_DIR" ] || [ -L "$BACKUP_DIR" ]; do
-      BACKUP_DIR="$HOME/mpv-backup-$stamp-$n"
-      n=$((n + 1))
-    done
-    mkdir -p "$BACKUP_DIR"
-    info "Backing up replaced files to $BACKUP_DIR"
+remove_path() {
+  path="$1"
+  if [ -e "$path" ] || [ -L "$path" ]; then
+    rm -rf "$path"
+    return 0
+  fi
+  return 1
+}
+
+revert_backup() {
+  backup_dir="$1"
+  [ -d "$backup_dir" ] || die "Backup directory not found: $backup_dir"
+  manifest="$backup_dir/.mpv-conf-manifest"
+
+  say ""
+  say "  mpv-conf revert"
+  say "  ==============="
+  say ""
+  info "Backup: $backup_dir"
+
+  if [ ! -f "$manifest" ]; then
+    # Backups created before manifests existed only contain replaced files.
+    info "No manifest found; restoring backed-up files only."
+    find "$backup_dir" \( -type f -o -type l \) -print | sort > "$TMP/revert-files"
+    restored=0
+    while IFS= read -r src; do
+      [ -n "$src" ] || continue
+      rel="${src#"$backup_dir"/}"
+      case "$rel" in
+        .mpv-conf-manifest) continue ;;
+      esac
+      dest="$HOME/$rel"
+      mkdir -p "$(dirname "$dest")"
+      remove_path "$dest" || true
+      cp -a "$src" "$dest"
+      restored=$((restored + 1))
+      info "restored: $rel"
+    done < "$TMP/revert-files"
+    say ""
+    say "  mpv config restored from backup!"
+    info "Done: $restored restored"
+    info "Backup kept: $backup_dir"
+    info "No packages were uninstalled."
+    say ""
+    return 0
   fi
 
-  dst="$BACKUP_DIR/$rel"
-  mkdir -p "$(dirname "$dst")"
-  mv "$path" "$dst"
-  backed_up=$((backed_up + 1))
-  info "backed up: $rel"
+  config_root="$MPV_CONFIG"
+  root_action="existing"
+  root_backup_rel=""
+  while IFS="$(printf '\t')" read -r kind action rel extra; do
+    case "$kind" in
+      config_root)
+        config_root="$action"
+        ;;
+      root)
+        root_action="$action"
+        root_backup_rel="$rel"
+        ;;
+    esac
+  done < "$manifest"
+
+  [ -n "$config_root" ] || die "Invalid manifest: missing config_root."
+  if [ "$config_root" = "/" ] || [ "$config_root" = "$HOME" ]; then
+    die "Refusing unsafe config_root in manifest: $config_root"
+  fi
+  info "Config: $config_root"
+
+  removed=0
+  restored=0
+  dirs_removed=0
+
+  # 1. Remove files that this install added.
+  while IFS="$(printf '\t')" read -r kind action rel extra; do
+    [ "$kind" = "file" ] && [ "$action" = "added" ] || continue
+    validate_rel "$rel" || { warn "Skipping unsafe manifest path: $rel"; continue; }
+    dest="$config_root/$rel"
+    if remove_path "$dest"; then
+      removed=$((removed + 1))
+      info "removed: $rel"
+    fi
+  done < "$manifest"
+
+  # 2. Restore files that this install replaced.
+  while IFS="$(printf '\t')" read -r kind action rel extra; do
+    [ "$kind" = "file" ] && [ "$action" = "replaced" ] || continue
+    if ! validate_rel "$rel" || ! validate_rel "$extra"; then
+      warn "Skipping unsafe manifest path: $rel"
+      continue
+    fi
+    src="$backup_dir/$extra"
+    if [ ! -e "$src" ] && [ ! -L "$src" ]; then
+      warn "Missing backup entry: $extra"
+      continue
+    fi
+    dest="$config_root/$rel"
+    remove_path "$dest" || true
+    mkdir -p "$(dirname "$dest")"
+    cp -a "$src" "$dest"
+    restored=$((restored + 1))
+    info "restored: $rel"
+  done < "$manifest"
+
+  # 3. Restore directories that were replaced by conflicts.
+  while IFS="$(printf '\t')" read -r kind action rel extra; do
+    [ "$kind" = "dir" ] && [ "$action" = "replaced" ] || continue
+    if ! validate_rel "$rel" || ! validate_rel "$extra"; then
+      warn "Skipping unsafe manifest path: $rel"
+      continue
+    fi
+    src="$backup_dir/$extra"
+    if [ ! -e "$src" ] && [ ! -L "$src" ]; then
+      warn "Missing backup entry: $extra"
+      continue
+    fi
+    dest="$config_root/$rel"
+    remove_path "$dest" || true
+    mkdir -p "$(dirname "$dest")"
+    cp -a "$src" "$dest"
+    restored=$((restored + 1))
+    info "restored: $rel"
+  done < "$manifest"
+
+  # 4. Remove now-empty directories that this install created.
+  awk -F '\t' '$1 == "dir" && $2 == "created" { print $3 }' "$manifest" | sort -r > "$TMP/revert-dirs"
+  while IFS= read -r rel; do
+    validate_rel "$rel" || continue
+    dest="$config_root/$rel"
+    if [ -d "$dest" ] && [ ! -L "$dest" ] && rmdir "$dest" 2>/dev/null; then
+      dirs_removed=$((dirs_removed + 1))
+      info "removed dir: $rel"
+    fi
+  done < "$TMP/revert-dirs"
+
+  # 5. Restore or clean up the config root itself.
+  case "$root_action" in
+    created)
+      if [ -d "$config_root" ] && [ ! -L "$config_root" ] && rmdir "$config_root" 2>/dev/null; then
+        dirs_removed=$((dirs_removed + 1))
+        info "removed dir: $config_root"
+      fi
+      ;;
+    replaced)
+      if [ -n "$root_backup_rel" ] && [ "$root_backup_rel" != "-" ] && validate_rel "$root_backup_rel"; then
+        src="$backup_dir/$root_backup_rel"
+        if [ -e "$src" ] || [ -L "$src" ]; then
+          remove_path "$config_root" || true
+          mkdir -p "$(dirname "$config_root")"
+          cp -a "$src" "$config_root"
+          restored=$((restored + 1))
+          info "restored: $config_root"
+        else
+          warn "Missing backup entry: $root_backup_rel"
+        fi
+      fi
+      ;;
+  esac
+
+  say ""
+  say "  mpv config reverted!"
+  info "Done: $restored restored, $removed removed, $dirs_removed dirs removed"
+  info "Backup kept: $backup_dir"
+  info "No packages were uninstalled."
+  say ""
 }
+
+if [ "$MODE" = "revert" ]; then
+  if [ -z "$REVERT_DIR" ]; then
+    for dir in "$HOME"/mpv-backup-*; do
+      [ -d "$dir" ] || continue
+      REVERT_DIR="$dir"
+    done
+    [ -n "$REVERT_DIR" ] || die "No mpv backup directory found (~/mpv-backup-*)."
+  fi
+  revert_backup "$REVERT_DIR"
+  exit 0
+fi
+
+for cmd in curl unzip; do
+  command -v "$cmd" >/dev/null 2>&1 || die "'$cmd' is required but not installed."
+done
 
 say ""
 say "  mpv-conf installer"
@@ -87,9 +295,45 @@ copied=0
 backed_up=0
 unchanged=0
 
-# If the config path itself is a symlink or non-directory, back it up first.
+# Every install gets a backup directory containing a manifest so --revert can
+# remove newly added files as well as restore replaced ones.
+stamp="$(date +%Y%m%d-%H%M%S)"
+BACKUP_DIR="$HOME/mpv-backup-$stamp"
+n=1
+while [ -e "$BACKUP_DIR" ] || [ -L "$BACKUP_DIR" ]; do
+  BACKUP_DIR="$HOME/mpv-backup-$stamp-$n"
+  n=$((n + 1))
+done
+mkdir -p "$BACKUP_DIR"
+MANIFEST="$BACKUP_DIR/.mpv-conf-manifest"
+printf 'config_root\t%s\n' "$MPV_CONFIG" > "$MANIFEST"
+BACKUP_REL=""
+info "Backup: $BACKUP_DIR"
+
+# Back up a conflicting path into the backup directory, preserving its path
+# relative to $HOME (for example .config/mpv/mpv.conf).
+backup_path() {
+  bp_path="$1"
+  bp_rel="${bp_path#"$HOME"/}"
+  if [ "$bp_rel" = "$bp_path" ]; then
+    bp_rel="external/$(basename "$bp_path")"
+  fi
+  bp_dst="$BACKUP_DIR/$bp_rel"
+  mkdir -p "$(dirname "$bp_dst")"
+  mv "$bp_path" "$bp_dst"
+  BACKUP_REL="$bp_rel"
+  backed_up=$((backed_up + 1))
+  info "backed up: $bp_rel"
+}
+
+# Record/back up the config root itself if it is not a normal directory.
 if [ -L "$MPV_CONFIG" ] || { [ -e "$MPV_CONFIG" ] && [ ! -d "$MPV_CONFIG" ]; }; then
   backup_path "$MPV_CONFIG"
+  printf 'root\treplaced\t%s\n' "$BACKUP_REL" >> "$MANIFEST"
+elif [ -d "$MPV_CONFIG" ]; then
+  printf 'root\texisting\t-\n' >> "$MANIFEST"
+else
+  printf 'root\tcreated\t-\n' >> "$MANIFEST"
 fi
 mkdir -p "$MPV_CONFIG"
 
@@ -100,9 +344,11 @@ while IFS= read -r src; do
   dest="$MPV_CONFIG/$rel"
   if [ -L "$dest" ] || { [ -e "$dest" ] && [ ! -d "$dest" ]; }; then
     backup_path "$dest"
+    printf 'dir\treplaced\t%s\t%s\n' "$rel" "$BACKUP_REL" >> "$MANIFEST"
     mkdir -p "$dest"
   elif [ ! -d "$dest" ]; then
     mkdir -p "$dest"
+    printf 'dir\tcreated\t%s\n' "$rel" >> "$MANIFEST"
   fi
 done < "$TMP/dirs"
 
@@ -120,6 +366,9 @@ while IFS= read -r src; do
 
   if [ -e "$dest" ] || [ -L "$dest" ]; then
     backup_path "$dest"
+    printf 'file\treplaced\t%s\t%s\n' "$rel" "$BACKUP_REL" >> "$MANIFEST"
+  else
+    printf 'file\tadded\t%s\n' "$rel" >> "$MANIFEST"
   fi
 
   cp -p "$src" "$dest"
@@ -131,10 +380,7 @@ info "      Done."
 say ""
 say "  mpv config installed successfully!"
 info "Done: $copied copied, $backed_up backed up, $unchanged already current"
-if [ -n "$BACKUP_DIR" ]; then
-  info "Backup: $BACKUP_DIR"
-else
-  info "Backup: none needed"
-fi
+info "Backup: $BACKUP_DIR"
 info "Location: $MPV_CONFIG"
+info "Revert with: curl -fsSL https://raw.githubusercontent.com/tm0090/mpv-conf/main/install.sh | sh -s -- --revert"
 say ""

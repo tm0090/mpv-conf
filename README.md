@@ -23,6 +23,24 @@ This copies the config files into `~/.config/mpv/`. Existing files that differ a
 
 ---
 
+## Revert
+
+To undo the latest install and restore your previous config:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/tm0090/mpv-conf/main/install.sh | sh -s -- --revert
+```
+
+This removes files added by the latest install and restores replaced files from the newest `~/mpv-backup-*` directory. To use a specific backup:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/tm0090/mpv-conf/main/install.sh | sh -s -- --revert ~/mpv-backup-YYYYMMDD-HHMMSS
+```
+
+Revert only touches mpv config files; it does not uninstall mpv or any packages.
+
+---
+
 ## What's Included
 
 | File / Folder | Description |
