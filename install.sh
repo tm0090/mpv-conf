@@ -8,6 +8,8 @@ set -eu
 
 MPV_CONFIG="${MPV_CONFIG:-$HOME/.config/mpv}"
 ZIP_URL="${MPV_CONF_ZIP_URL:-https://github.com/tm0090/mpv-conf/archive/refs/heads/main.zip}"
+PAYLOAD_FILES="mpv.conf input.conf"
+PAYLOAD_DIRS="script-opts scripts fonts"
 MODE="menu"
 REVERT_DIR=""
 LATEST_BACKUP=""
@@ -274,6 +276,26 @@ revert_backup() {
   say ""
 }
 
+payload_dirs() {
+  for dir in $PAYLOAD_DIRS; do
+    printf '%s\n' "$SRC/$dir"
+    find "$SRC/$dir" -mindepth 1 -type d
+  done | sort
+}
+
+payload_files() {
+  {
+    for file in $PAYLOAD_FILES; do
+      if [ -f "$SRC/$file" ]; then
+        printf '%s\n' "$SRC/$file"
+      fi
+    done
+    for dir in $PAYLOAD_DIRS; do
+      find "$SRC/$dir" -type f
+    done
+  } | sort
+}
+
 install_mpv_conf() {
   for cmd in curl unzip; do
     command -v "$cmd" >/dev/null 2>&1 || die "'$cmd' is required but not installed."
@@ -309,7 +331,12 @@ install_mpv_conf() {
       SRC="$first"
     fi
   fi
-  [ -f "$SRC/mpv.conf" ] || die "Downloaded archive does not contain mpv.conf."
+  for file in $PAYLOAD_FILES; do
+    [ -f "$SRC/$file" ] || die "Downloaded archive does not contain $file."
+  done
+  for dir in $PAYLOAD_DIRS; do
+    [ -d "$SRC/$dir" ] || die "Downloaded archive does not contain $dir/."
+  done
   info "      Done."
 
   info "[3/3] Installing files..."
@@ -317,8 +344,8 @@ install_mpv_conf() {
   backed_up=0
   unchanged=0
 
-  # Every install gets a backup directory containing a manifest so --revert can
-  # remove newly added files as well as restore replaced ones.
+  # Every install with changes gets a backup directory containing a manifest so
+  # --revert can remove newly added files as well as restore replaced ones.
   stamp="$(date +%Y%m%d-%H%M%S)"
   BACKUP_DIR="$HOME/mpv-backup-$stamp"
   n=1
@@ -330,10 +357,11 @@ install_mpv_conf() {
   MANIFEST="$BACKUP_DIR/.mpv-conf-manifest"
   printf 'config_root\t%s\n' "$MPV_CONFIG" > "$MANIFEST"
   BACKUP_REL=""
-  info "Backup: $BACKUP_DIR"
 
   # Record/back up the config root itself if it is not a normal directory.
-  if [ -L "$MPV_CONFIG" ] || { [ -e "$MPV_CONFIG" ] && [ ! -d "$MPV_CONFIG" ]; }; then
+  # A symlink to a directory is left in place so files are written through it
+  # and other files in the linked directory remain visible to mpv.
+  if [ ! -d "$MPV_CONFIG" ] && { [ -e "$MPV_CONFIG" ] || [ -L "$MPV_CONFIG" ]; }; then
     backup_path "$MPV_CONFIG"
     printf 'root\treplaced\t%s\n' "$BACKUP_REL" >> "$MANIFEST"
   elif [ -d "$MPV_CONFIG" ]; then
@@ -341,10 +369,10 @@ install_mpv_conf() {
   else
     printf 'root\tcreated\t-\n' >> "$MANIFEST"
   fi
-  mkdir -p "$MPV_CONFIG"
+  [ -d "$MPV_CONFIG" ] || mkdir -p "$MPV_CONFIG"
 
   # Fix conflicting directories first so paths inside them can be written.
-  find "$SRC" -mindepth 1 -type d | sort > "$TMP/dirs"
+  payload_dirs > "$TMP/dirs"
   while IFS= read -r src; do
     rel="${src#"$SRC"/}"
     dest="$MPV_CONFIG/$rel"
@@ -359,7 +387,7 @@ install_mpv_conf() {
   done < "$TMP/dirs"
 
   # Copy new files and replace changed ones; keep identical and unrelated files.
-  find "$SRC" -type f | sort > "$TMP/files"
+  payload_files > "$TMP/files"
   while IFS= read -r src; do
     rel="${src#"$SRC"/}"
     dest="$MPV_CONFIG/$rel"
@@ -382,13 +410,32 @@ install_mpv_conf() {
     info "copied: $rel"
   done < "$TMP/files"
 
+  # Ensure helper binaries are executable even if archive extraction lost modes.
+  for bin in scripts/uosc/bin/ziggy-linux scripts/uosc/bin/ziggy-darwin; do
+    if [ -f "$MPV_CONFIG/$bin" ]; then
+      chmod +x "$MPV_CONFIG/$bin"
+    fi
+  done
+
+  # Do not leave an empty backup around to become the "latest" revert target.
+  if [ "$copied" -eq 0 ] && [ "$backed_up" -eq 0 ]; then
+    rm -rf "$BACKUP_DIR"
+    BACKUP_DIR=""
+  fi
+
   info "      Done."
   say ""
   say "  mpv config installed successfully!"
   info "Done: $copied copied, $backed_up backed up, $unchanged already current"
-  info "Backup: $BACKUP_DIR"
+  if [ -n "$BACKUP_DIR" ]; then
+    info "Backup: $BACKUP_DIR"
+  else
+    info "Backup: none needed"
+  fi
   info "Location: $MPV_CONFIG"
-  info "Revert with: curl -fsSL https://raw.githubusercontent.com/tm0090/mpv-conf/main/install.sh | sh -s -- --revert"
+  if [ -n "$BACKUP_DIR" ]; then
+    info "Revert with: curl -fsSL https://raw.githubusercontent.com/tm0090/mpv-conf/main/install.sh | sh -s -- --revert"
+  fi
   say ""
 }
 

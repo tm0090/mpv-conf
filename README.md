@@ -28,7 +28,7 @@ For noninteractive installation:
 curl -fsSL https://raw.githubusercontent.com/tm0090/mpv-conf/main/install.sh | sh -s -- --install
 ```
 
-This copies the config files into `~/.config/mpv/`. Existing files that differ are backed up to `~/mpv-backup-YYYYMMDD-HHMMSS/` and replaced automatically. Unrelated files in `~/.config/mpv/` and files that are already identical are left untouched.
+This copies the runtime mpv config files into `~/.config/mpv/`. Existing files that differ are backed up to `~/mpv-backup-YYYYMMDD-HHMMSS/` and replaced automatically. Unrelated files in `~/.config/mpv/` and files that are already identical are left untouched.
 
 ### Requirements
 
@@ -59,15 +59,16 @@ Revert only touches mpv config files; it does not uninstall mpv or any packages.
 
 ## What's Included
 
+Only these runtime files are installed. Repo docs, `install.sh`, and other
+repository files are not copied into `~/.config/mpv/`.
+
 | File / Folder | Description |
 |---|---|
 | `mpv.conf` | Main mpv settings |
 | `input.conf` | Custom keybindings |
-| `fonts.conf` | Font configuration |
-| `uosc/` | Modern UI for mpv |
-| `scripts/` | Lua scripts |
-| `script-opts/` | Script options |
-| `fonts/` | Bundled fonts |
+| `script-opts/` | Script options for uosc |
+| `scripts/` | Lua scripts (uosc, thumbfast, endtime) |
+| `fonts/` | Bundled fonts for uosc |
 
 ---
 
